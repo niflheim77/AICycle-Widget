@@ -15,7 +15,7 @@ jobs:
             cmd: --win --x64 --arm64
           - os: ubuntu-latest
             cmd: --linux --x64 --arm64
-          - os: macos-14
+          - os: macos-latest
             cmd: --mac --arm64
     runs-on: ${{ matrix.os }}
     steps:
