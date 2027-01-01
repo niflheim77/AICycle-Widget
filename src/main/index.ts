@@ -327,6 +327,11 @@ function start() {
   app.on('second-instance', () => showWidget())
 }
 
+// There is nothing to spell-check here, yet Electron has each session download a
+// dictionary from Google first (11 MB for Korean). Switching the checker off does not
+// prevent that, leaving it without a language does.
+app.on('session-created', (ses) => ses.setSpellCheckerLanguages([]))
+
 // One widget is enough: starting it again brings up the one already running. A
 // development run is let through, since it would otherwise lose out to the installed app.
 if (app.isPackaged && !app.requestSingleInstanceLock()) app.quit()
