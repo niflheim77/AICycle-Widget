@@ -1,5 +1,6 @@
 import Store from 'electron-store'
 import { ProviderId } from './collectors/types'
+import { Rect } from './placement'
 
 export type Density = 'normal' | 'compact' | 'super'
 
@@ -34,7 +35,9 @@ const defaults: Settings = {
   claudeLimit7d: 0
 }
 
-const store = new Store<Settings>({ name: 'aicycle-settings', defaults })
+/** `home` is where the user left the widget. It sits beside the settings rather than in
+ *  them, as it is no business of the settings screen. */
+const store = new Store<Settings & { home?: Rect }>({ name: 'aicycle-settings', defaults })
 
 export function getSettings(): Settings {
   return {
@@ -54,6 +57,14 @@ export function setEnabled(provider: ProviderId, enabled: boolean): Settings {
   const cur = getSettings().enabledProviders
   store.set('enabledProviders', { ...cur, [provider]: enabled })
   return getSettings()
+}
+
+export function getHome(): Rect | undefined {
+  return store.get('home')
+}
+
+export function saveHome(home: Rect): void {
+  store.set('home', home)
 }
 
 export function patchSettings(patch: Partial<Settings>): Settings {

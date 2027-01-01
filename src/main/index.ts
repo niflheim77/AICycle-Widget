@@ -1,6 +1,6 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, powerMonitor } from 'electron'
+import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, powerMonitor, screen } from 'electron'
 import path from 'path'
-import { getSettings, setEnabled, patchSettings, Settings } from './settings'
+import { getSettings, setEnabled, patchSettings, getHome, saveHome, Settings } from './settings'
 import {
   startPolling, stopPolling, schedulePolling, pollOnce, providerSwitched, repoll, getLastSnapshots, setWidgetWindow
 } from './poller'
@@ -9,6 +9,8 @@ import { PROVIDER_IDS, PROVIDER_NAMES } from '../shared/providers'
 import { loginClaude, clearSession } from './collectors/claude-web'
 import { loginGrok, clearGrokSession } from './collectors/grok-web'
 import { forget } from './collectors/last-good'
+import { Rect, isReachable, placeWidget } from './placement'
+import { setLinuxAutostart } from './autostart-linux'
 import { setLang, detectLang, getLang, t } from '../shared/i18n'
 
 let win: BrowserWindow | null = null
@@ -33,12 +35,19 @@ function loadIcon() {
   return img.isEmpty() ? nativeImage.createEmpty() : img
 }
 
-/** Register/unregister the app as a login item (Windows/macOS; no-op on most Linux).
+/** Register/unregister the app as a login item.
  *  Only writes when the state actually changes: re-asserting on every launch makes
  *  unsigned/translocated macOS builds log "Unable to set login item: Operation not
  *  permitted" even when nothing needs doing. */
 function applyLaunchAtStartup(enabled: boolean) {
+  // A development run shares its settings with the installed app, and would sign up the
+  // bare Electron binary to start with the computer.
+  if (!app.isPackaged) return
   try {
+    if (process.platform === 'linux') {
+      setLinuxAutostart(enabled)
+      return
+    }
     if (app.getLoginItemSettings().openAtLogin === enabled) return
     app.setLoginItemSettings({ openAtLogin: enabled, args: [] })
   } catch { /* unsupported on this platform */ }
@@ -102,19 +111,74 @@ function rebuildTrayMenu() {
   tray.setContextMenu(menu)
 }
 
-function openSettings() {
-  if (!win || win.isDestroyed()) {
-    createWindow()
-    win!.webContents.once('did-finish-load', () => win!.webContents.send('open-settings'))
-  } else {
-    win.show()
-    win.webContents.send('open-settings')
-  }
+/** Bring the widget up. Closing its window (Alt+F4) leaves the app running in the tray,
+ *  so there may be no window left to show. */
+function showWidget(): BrowserWindow {
+  if (!win || win.isDestroyed()) return createWindow()
+  if (win.isMinimized()) win.restore()
+  if (!onScreen(win.getBounds())) win.center()
+  win.show()
+  return win
 }
 
-function createWindow() {
-  const s = getSettings()
-  win = new BrowserWindow({
+/** False for a spot on a monitor that is gone, or outside the current resolution. */
+function onScreen(spot: Rect): boolean {
+  return isReachable(spot, screen.getAllDisplays().map((d) => d.bounds))
+}
+
+function openSettings() {
+  const existed = !!win && !win.isDestroyed()
+  const w = showWidget()
+  if (existed) w.webContents.send('open-settings')
+  else w.webContents.once('did-finish-load', () => w.webContents.send('open-settings'))
+}
+
+// Where the user left the widget, and its size at that moment. Everything that changes
+// the size works from this spot, so the widget comes back to it by itself.
+let home: Rect | null = null
+/** Where we last put the window ourselves, to tell our own moves from the user's. */
+let placed: { x: number; y: number } | null = null
+let placing = false
+let saveTimer: NodeJS.Timeout | null = null
+/** The size the content last asked for. */
+let wanted = { width: WIDGET_W, height: WIDGET_MIN_H }
+
+function fitWidget(w: BrowserWindow): void {
+  if (w.isMinimized()) return // done on restoring: a minimized window would be misplaced
+  const { width, height } = wanted
+  const [curW, curH] = w.getSize()
+  if (Math.abs(curW - width) <= 1 && Math.abs(curH - height) <= 1) return
+  home ??= w.getNormalBounds()
+  const area = screen.getDisplayMatching(home).workArea
+  placing = true
+  w.setContentBounds({ ...placeWidget(home, width, height, area), width, height })
+  placing = false
+  placed = w.getNormalBounds()
+}
+
+function onWidgetMoved(w: BrowserWindow): void {
+  if (placing || w.isDestroyed() || w.isMinimized()) return
+  const now = w.getNormalBounds()
+  // Some platforms report our own move late, or a pixel off on a scaled display.
+  if (placed && Math.abs(now.x - placed.x) <= 2 && Math.abs(now.y - placed.y) <= 2) return
+  placed = null
+  home = now
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(saveHomeNow, 500)
+}
+
+function saveHomeNow(): void {
+  if (!saveTimer) return
+  clearTimeout(saveTimer)
+  saveTimer = null
+  try { if (home) saveHome(home) } catch { /* file busy: the next move saves it */ }
+}
+
+function createWindow(): BrowserWindow {
+  const saved = home ?? getHome()
+  home = saved && onScreen(saved) ? saved : null
+  const w = new BrowserWindow({
+    ...(home ? { x: home.x, y: home.y } : {}), // centred the first time
     width: WIDGET_W,
     height: WIDGET_MIN_H,
     frame: false,
@@ -122,7 +186,6 @@ function createWindow() {
     useContentSize: true,
     transparent: true,
     icon: loadIcon(),
-    alwaysOnTop: s.alwaysOnTop,
     skipTaskbar: false,
     fullscreenable: false,
     webPreferences: {
@@ -131,16 +194,52 @@ function createWindow() {
       nodeIntegration: false
     }
   })
-  if (s.alwaysOnTop) win.setAlwaysOnTop(true, 'floating')
-  setWidgetWindow(win)
-  win.on('closed', () => setWidgetWindow(null))
-  win.webContents.on('context-menu', () => popupWidgetMenu())
+  win = w
+  placed = null
+  applyOnTop()
+  setWidgetWindow(w)
+  w.on('move', () => onWidgetMoved(w))
+  w.on('restore', () => fitWidget(w))
+  w.on('closed', () => {
+    if (win !== w) return
+    win = null
+    setWidgetWindow(null)
+  })
+  w.webContents.on('context-menu', () => popupWidgetMenu())
 
   if (process.env['ELECTRON_RENDERER_URL']) {
-    win.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    w.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    win.loadFile(path.join(__dirname, '../renderer/index.html'))
+    w.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
+  return w
+}
+
+/** Login windows open right now. The widget steps down meanwhile: floating above
+ *  everything, it would sit in the middle of the page being typed into. */
+let logins = 0
+
+function applyOnTop(): void {
+  if (!win) return
+  const on = getSettings().alwaysOnTop && logins === 0
+  win.setAlwaysOnTop(on, 'floating')
+  // On Windows that level means right behind the taskbar. While a full-screen app is in
+  // front the taskbar is not on top itself, and neither is anything placed behind it.
+  if (on && !win.isAlwaysOnTop()) win.setAlwaysOnTop(true, 'pop-up-menu')
+}
+
+async function login(provider: ProviderId): Promise<boolean> {
+  logins++
+  applyOnTop()
+  let ok = false
+  try {
+    ok = provider === 'grok' ? await loginGrok() : await loginClaude()
+  } finally {
+    logins--
+    applyOnTop()
+  }
+  if (ok) await repoll(provider)
+  return ok
 }
 
 function createTray() {
@@ -148,7 +247,10 @@ function createTray() {
   tray = new Tray(img.isEmpty() ? nativeImage.createEmpty() : img)
   tray.setToolTip('AICycle Widget')
   rebuildTrayMenu()
-  tray.on('click', () => { if (win) { win.isVisible() ? win.hide() : win.show() } })
+  tray.on('click', () => {
+    if (win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) win.hide()
+    else showWidget()
+  })
 }
 
 function registerIpc() {
@@ -166,17 +268,11 @@ function registerIpc() {
     if (Object.prototype.hasOwnProperty.call(patch, 'launchAtStartup')) {
       applyLaunchAtStartup(s.launchAtStartup)
     }
-    if (Object.prototype.hasOwnProperty.call(patch, 'alwaysOnTop')) {
-      win?.setAlwaysOnTop(s.alwaysOnTop, 'floating')
-    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'alwaysOnTop')) applyOnTop()
     if (Object.prototype.hasOwnProperty.call(patch, 'refreshSeconds')) schedulePolling()
     return s
   })
-  ipcMain.handle('login', async (_e, provider: ProviderId) => {
-    const ok = provider === 'grok' ? await loginGrok() : await loginClaude()
-    if (ok) await repoll(provider)
-    return ok
-  })
+  ipcMain.handle('login', (_e, provider: ProviderId) => login(provider))
   ipcMain.handle('logout', async (_e, provider: ProviderId) => {
     await (provider === 'grok' ? clearGrokSession() : clearSession())
     forget(provider)
@@ -184,16 +280,16 @@ function registerIpc() {
     return true
   })
   ipcMain.on('autosize', (_e, width: number, height: number) => {
-    if (!win || win.isDestroyed()) return
-    const h = Math.min(Math.max(Math.round(height), WIDGET_MIN_H), WIDGET_MAX_H)
-    const w = Math.min(Math.max(Math.round(width), WIDGET_MIN_W), WIDGET_MAX_W)
-    const [curW, cur] = win.getSize()
-    if (Math.abs(cur - h) > 1 || Math.abs(curW - w) > 1) win.setContentSize(w, h)
+    wanted = {
+      width: Math.min(Math.max(Math.round(width), WIDGET_MIN_W), WIDGET_MAX_W),
+      height: Math.min(Math.max(Math.round(height), WIDGET_MIN_H), WIDGET_MAX_H)
+    }
+    if (win && !win.isDestroyed()) fitWidget(win)
   })
   ipcMain.on('quit', () => app.quit())
 }
 
-app.whenReady().then(() => {
+function start() {
   setLang(detectLang(process.env['FORCE_LANG'] || app.getLocale()))
   registerIpc()
   createWindow()
@@ -202,8 +298,16 @@ app.whenReady().then(() => {
   applyLaunchAtStartup(getSettings().launchAtStartup)
   startPolling()
   registerPowerHandlers()
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
-})
+  // macOS: a click on the Dock icon. The hidden collector windows count as windows too,
+  // so "no windows left" is not what to look for here.
+  app.on('activate', () => showWidget())
+  app.on('second-instance', () => showWidget())
+}
+
+// One widget is enough: starting it again brings up the one already running. A
+// development run is let through, since it would otherwise lose out to the installed app.
+if (app.isPackaged && !app.requestSingleInstanceLock()) app.quit()
+else app.whenReady().then(start)
 
 // Sleep/wake handling. The hidden collector windows hold remote pages (claude.ai,
 // chatgpt.com); across a suspend their render processes can be reaped while the
@@ -230,5 +334,6 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  saveHomeNow()
   stopPolling()
 })

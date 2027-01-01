@@ -62,7 +62,7 @@ const messages: Record<Lang, Record<string, string>> = {
     // settings screen
     'settings.title': '설정',
     'settings.onTop': '항상 위에 표시',
-    'settings.startup': 'Windows 시작 시 자동 실행',
+    'settings.startup': '컴퓨터 시작 시 자동 실행',
     'settings.use24h': '24시간 형식',
     'settings.refresh': '새로고침 주기',
     'settings.refreshNow': '지금 새로고침',
