@@ -1,12 +1,14 @@
 import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, powerMonitor } from 'electron'
 import path from 'path'
 import { getSettings, setEnabled, patchSettings, Settings } from './settings'
-import { startPolling, stopPolling, restartPolling, pollOnce, getLastSnapshots, setWidgetWindow } from './poller'
+import {
+  startPolling, stopPolling, schedulePolling, pollOnce, providerSwitched, repoll, getLastSnapshots, setWidgetWindow
+} from './poller'
 import { ProviderId } from './collectors/types'
 import { PROVIDER_IDS, PROVIDER_NAMES } from '../shared/providers'
-import { loginClaude, clearSession, closeFetchWindow } from './collectors/claude-web'
-import { closeCodexWindow } from './collectors/codex-web'
-import { loginGrok, clearGrokSession, closeGrokWindow } from './collectors/grok-web'
+import { loginClaude, clearSession } from './collectors/claude-web'
+import { loginGrok, clearGrokSession } from './collectors/grok-web'
+import { forget } from './collectors/last-good'
 import { setLang, detectLang, getLang, t } from '../shared/i18n'
 
 let win: BrowserWindow | null = null
@@ -64,7 +66,7 @@ function popupWidgetMenu() {
     },
     { type: 'separator' },
     { label: t('tray.settings'), click: () => openSettings() },
-    { label: t('tray.refresh'), click: () => void pollOnce() },
+    { label: t('tray.refresh'), click: () => void pollOnce(true) },
     { type: 'separator' },
     { label: t('tray.quit'), click: () => app.quit() }
   ]).popup({ window: win })
@@ -76,12 +78,11 @@ function applySettings(patch: Partial<Settings>): void {
   pushSettings(patchSettings(patch))
 }
 
-/** Same, for a provider switch — which also has to restart polling so the
- *  provider starts or stops being collected, exactly as the in-app toggle does. */
+/** Same, for a provider switch — which also has to start or stop collecting it,
+ *  exactly as the in-app toggle does. */
 function toggleProvider(id: ProviderId, enabled: boolean): void {
-  const s = setEnabled(id, enabled)
-  restartPolling()
-  pushSettings(s)
+  pushSettings(setEnabled(id, enabled))
+  providerSwitched(id, enabled)
 }
 
 function pushSettings(s: Settings): void {
@@ -94,7 +95,7 @@ function rebuildTrayMenu() {
   if (!tray) return
   const menu = Menu.buildFromTemplate([
     { label: t('tray.settings'), click: () => openSettings() },
-    { label: t('tray.refresh'), click: () => void pollOnce() },
+    { label: t('tray.refresh'), click: () => void pollOnce(true) },
     { type: 'separator' },
     { label: t('tray.quit'), click: () => app.quit() }
   ])
@@ -154,10 +155,10 @@ function registerIpc() {
   ipcMain.handle('get-lang', () => getLang())
   ipcMain.handle('get-settings', () => getSettings())
   ipcMain.handle('get-snapshots', () => getLastSnapshots())
-  ipcMain.handle('refresh', () => pollOnce())
+  ipcMain.handle('refresh', () => pollOnce(true))
   ipcMain.handle('set-enabled', (_e, provider: ProviderId, enabled: boolean) => {
     const s = setEnabled(provider, enabled)
-    restartPolling()
+    providerSwitched(provider, enabled)
     return s
   })
   ipcMain.handle('patch-settings', (_e, patch) => {
@@ -168,19 +169,18 @@ function registerIpc() {
     if (Object.prototype.hasOwnProperty.call(patch, 'alwaysOnTop')) {
       win?.setAlwaysOnTop(s.alwaysOnTop, 'floating')
     }
-    rebuildTrayMenu()
-    restartPolling()
+    if (Object.prototype.hasOwnProperty.call(patch, 'refreshSeconds')) schedulePolling()
     return s
   })
   ipcMain.handle('login', async (_e, provider: ProviderId) => {
     const ok = provider === 'grok' ? await loginGrok() : await loginClaude()
-    if (ok) await pollOnce()
+    if (ok) await repoll(provider)
     return ok
   })
   ipcMain.handle('logout', async (_e, provider: ProviderId) => {
-    if (provider === 'grok') clearGrokSession()
-    else clearSession()
-    await pollOnce()
+    await (provider === 'grok' ? clearGrokSession() : clearSession())
+    forget(provider)
+    await repoll(provider)
     return true
   })
   ipcMain.on('autosize', (_e, width: number, height: number) => {
@@ -208,25 +208,18 @@ app.whenReady().then(() => {
 // Sleep/wake handling. The hidden collector windows hold remote pages (claude.ai,
 // chatgpt.com); across a suspend their render processes can be reaped while the
 // BrowserWindow objects survive, and the poll that fires immediately on wake then
-// touches dead renderers. Tear them down before sleeping and rebuild after, giving
-// the network a few seconds to come back first.
+// touches dead renderers. stopPolling tears them down before sleeping; they are rebuilt
+// after, giving the network a few seconds to come back first.
 const RESUME_DELAY_MS = 5000
 let resumeTimer: NodeJS.Timeout | null = null
-
-function releaseCollectorWindows() {
-  closeFetchWindow()
-  closeCodexWindow()
-  closeGrokWindow()
-}
 
 function registerPowerHandlers() {
   powerMonitor.on('suspend', () => {
     if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null }
     stopPolling()
-    releaseCollectorWindows()
   })
   powerMonitor.on('resume', () => {
-    releaseCollectorWindows() // anything left from before the sleep is suspect
+    stopPolling() // anything left from before the sleep is suspect
     if (resumeTimer) clearTimeout(resumeTimer)
     resumeTimer = setTimeout(() => { resumeTimer = null; startPolling() }, RESUME_DELAY_MS)
   })
@@ -238,5 +231,4 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   stopPolling()
-  releaseCollectorWindows()
 })

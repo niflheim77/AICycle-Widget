@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { frac, isSpuriousZero, parseResetTickets, parseCloudCredits, fmtDollars } from './usage-math'
+import {
+  frac, isSpuriousZero, heldWindows, windowLabel, parseCodexWindow, isClaudeSignedOut,
+  parseResetTickets, parseCloudCredits, fmtDollars
+} from './usage-math'
 import { UsageSnapshot, UsageWindow } from './types'
 
 describe('frac', () => {
@@ -80,6 +83,88 @@ describe('isSpuriousZero', () => {
   it('ignores an empty reading', () => {
     const prev = cached([{ window_type: 'seven_day', utilization: 0.61, resets_at: future }])
     expect(isSpuriousZero([], prev, NOW)).toBe(false)
+  })
+})
+
+describe('heldWindows', () => {
+  const NOW = Date.parse('2027-01-01T12:00:00Z')
+  const at = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString()
+  const saved = (windows: UsageWindow[], hoursOld = 1): UsageSnapshot => ({
+    provider: 'claude', available: true, windows, fetched_at: at(-hoursOld), stale: false, source: 'api'
+  })
+
+  it('drops a window that has reset since the reading', () => {
+    const got = heldWindows(saved([
+      { window_type: 'five_hour', utilization: 0.9, resets_at: at(-0.5) },
+      { window_type: 'seven_day', utilization: 0.4, resets_at: at(50) }
+    ]), NOW)
+    expect(got.map((w) => w.window_type)).toEqual(['seven_day'])
+  })
+
+  it('trusts a window without a reset time for a day', () => {
+    const grok: UsageWindow[] = [{ window_type: 'daily', utilization: 0 }]
+    expect(heldWindows(saved(grok, 23), NOW)).toHaveLength(1)
+    expect(heldWindows(saved(grok, 25), NOW)).toHaveLength(0)
+  })
+})
+
+describe('windowLabel', () => {
+  it('names a window by its length', () => {
+    expect(windowLabel(18_000)).toBe('5H')
+    expect(windowLabel(604_800)).toBe('7D')
+    expect(windowLabel(86_400)).toBe('1D')
+    expect(windowLabel(900)).toBe('15M')
+  })
+
+  it('has no name for a length it was not given', () => {
+    expect(windowLabel(undefined)).toBeUndefined()
+    expect(windowLabel(0)).toBeUndefined()
+  })
+})
+
+describe('parseCodexWindow', () => {
+  const NOW = Date.parse('2027-01-01T12:00:00Z')
+
+  it('reads a window the way chatgpt.com sends it', () => {
+    const src = { used_percent: 54, limit_window_seconds: 18_000, reset_at: NOW / 1000 + 3_600 }
+    expect(parseCodexWindow(src, 'five_hour', NOW)).toEqual({
+      window_type: 'five_hour', utilization: 0.54, label: '5H', resets_at: '2027-01-01T13:00:00.000Z'
+    })
+  })
+
+  // A weekly-only plan sends its one window as primary, which used to be shown as 5H.
+  it('goes by the length rather than the position', () => {
+    const src = { used_percent: 37, limit_window_seconds: 604_800 }
+    expect(parseCodexWindow(src, 'five_hour', NOW)).toMatchObject({ window_type: 'seven_day', label: '7D' })
+  })
+
+  it('falls back on the position when no length is given', () => {
+    const src = { used_percent: 5, resets_in_seconds: 60 }
+    expect(parseCodexWindow(src, 'seven_day', NOW)).toMatchObject({
+      window_type: 'seven_day', label: '7D', resets_at: '2027-01-01T12:01:00.000Z'
+    })
+  })
+
+  it('skips a window that is missing or has no usage in it', () => {
+    expect(parseCodexWindow(null, 'five_hour', NOW)).toBeNull()
+    expect(parseCodexWindow({ limit_window_seconds: 18_000 }, 'five_hour', NOW)).toBeNull()
+  })
+})
+
+describe('isClaudeSignedOut', () => {
+  // The body claude.ai sends with its 403, with no cookie as well as with a dead one.
+  it('recognises the refusal', () => {
+    expect(isClaudeSignedOut({
+      type: 'error',
+      error: { type: 'permission_error', message: 'Invalid authorization', details: { error_code: 'account_session_invalid' } }
+    })).toBe(true)
+  })
+
+  it('does not take other answers for one', () => {
+    expect(isClaudeSignedOut({ type: 'error', error: { type: 'permission_error' } })).toBe(false)
+    expect(isClaudeSignedOut({ type: 'error', error: { type: 'overloaded_error' } })).toBe(false)
+    expect(isClaudeSignedOut([{ uuid: 'org' }])).toBe(false)
+    expect(isClaudeSignedOut(null)).toBe(false)
   })
 })
 

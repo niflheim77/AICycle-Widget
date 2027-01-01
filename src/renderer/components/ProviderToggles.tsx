@@ -2,6 +2,7 @@ import type { ProviderId, Settings } from '../types'
 import { PROVIDER_META } from '../lib'
 import { ProviderIcon } from './ProviderIcon'
 import { PROVIDER_IDS } from '../../shared/providers'
+import { t } from '../../shared/i18n'
 
 
 
@@ -26,7 +27,7 @@ export function ProviderToggles({
             className={`${compact ? 'itoggle' : 'toggle'} ${on ? 'on' : 'off'}`}
             style={on ? { borderColor: meta.color, color: meta.color } : undefined}
             onClick={() => onToggle(id, !on)}
-            title={`${meta.name} ${on ? '끄기' : '켜기'}`}
+            title={t(on ? 'toggle.off' : 'toggle.on', meta.name)}
           >
             {compact ? <ProviderIcon provider={id} /> : meta.name}
           </button>

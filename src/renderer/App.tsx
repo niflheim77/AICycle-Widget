@@ -52,6 +52,11 @@ export default function App() {
     return () => { off(); offPush(); offSettings(); clearInterval(timer) }
   }, [])
 
+  // A provider can be switched off from the right-click menu while its details are open.
+  useEffect(() => {
+    if (detail && settings && !settings.enabledProviders[detail]) setDetail(null)
+  }, [detail, settings])
+
   const onPatch = async (patch: Partial<Settings>) => setSettings(await window.aicycle.patchSettings(patch))
 
   // Auto-size the window to fit the rendered content (any toggle combination).

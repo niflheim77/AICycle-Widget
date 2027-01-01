@@ -2,7 +2,8 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { session as eSession, BrowserWindow } from 'electron'
-import { UsageWindow } from './types'
+import { FetchResult, UsageWindow } from './types'
+import { parseCodexWindow } from './usage-math'
 import { t } from '../../shared/i18n'
 
 // Fetch official Codex/ChatGPT usage like OpenTokenMonitor's bearer_fetcher:
@@ -54,37 +55,22 @@ async function ensureWin(): Promise<BrowserWindow> {
   return win
 }
 
-function mapWindow(type: UsageWindow['window_type'], src: any, label: string): UsageWindow | null {
-  if (!src || typeof src !== 'object') return null
-  const pctUsed = src.used_percent ?? src.usedPercent ?? src.percent_used
-  if (pctUsed == null) return null
-  const reset = src.reset_at ?? src.resets_at
-  const resetIn = src.resets_in_seconds ?? src.reset_in_seconds
-  return {
-    window_type: type,
-    utilization: Math.min(Math.max(Number(pctUsed) / 100, 0), 1),
-    resets_at: reset != null
-      ? new Date(Number(reset) * 1000).toISOString()
-      : resetIn != null
-        ? new Date(Date.now() + Number(resetIn) * 1000).toISOString()
-        : undefined,
-    label
-  }
-}
-
 export interface CodexWeb { windows: UsageWindow[]; plan?: string; info: string[] }
 
-/** Returns Codex usage from chatgpt.com, or null if unavailable. */
-export async function collectCodexWeb(): Promise<CodexWeb | null> {
+/** Codex usage from chatgpt.com. */
+export async function collectCodexWeb(): Promise<FetchResult<CodexWeb>> {
   const auth = readAuth()
-  if (!auth) return null
+  if (!auth) return { kind: 'signedOut' }
   try {
     const w = await ensureWin()
-    if (!primed) {
-      // Load the origin once so Chromium clears the Cloudflare challenge.
+    // Load the origin so Chromium clears the Cloudflare challenge.
+    const loadOrigin = async (settle: number) => {
       await w.loadURL('https://chatgpt.com/')
-      await new Promise((r) => setTimeout(r, 2500))
-      primed = true
+      await new Promise((r) => setTimeout(r, settle))
+    }
+    if (!primed) {
+      await loadOrigin(2500)
+      if (w === win) primed = true
     }
     // Omit chatgpt-account-id entirely when unknown: sending it empty makes the
     // backend answer for the wrong (default) account context — 0% usage with a
@@ -93,23 +79,28 @@ export async function collectCodexWeb(): Promise<CodexWeb | null> {
     if (auth.account) headers['chatgpt-account-id'] = auth.account
     const script = `
       fetch('https://chatgpt.com/backend-api/codex/usage', { headers: ${JSON.stringify(headers)} })
-        .then(r => r.headers.get('content-type')?.includes('json') ? r.text() : Promise.reject('non-json'))
+        .then(async r => ({ status: r.status, body: await r.text() }))
         .catch(() => null)`
-    let body: string | null = await w.webContents.executeJavaScript(script)
-    if (!body) {
+    const ask = (): Promise<{ status: number; body: string } | null> => w.webContents.executeJavaScript(script)
+    const answered = (r: { status: number; body: string } | null) =>
+      r?.status === 401 || (r?.status === 200 && r.body.trimStart().startsWith('{'))
+
+    let res = await ask()
+    if (!answered(res)) {
       // Challenge not cleared yet — reload origin and retry once.
-      await w.loadURL('https://chatgpt.com/')
-      await new Promise((r) => setTimeout(r, 3500))
-      body = await w.webContents.executeJavaScript(script)
+      await loadOrigin(3500)
+      res = await ask()
     }
-    if (!body) return null
-    const json = JSON.parse(body)
+    if (!res || !answered(res)) return { kind: 'failed' }
+    // The token in auth.json lasts about ten days; Codex renews it when it runs.
+    if (res.status === 401) return { kind: 'expired' }
+    const json = JSON.parse(res.body)
     const rl = json.rate_limit ?? json.rateLimit ?? json
     const windows: UsageWindow[] = []
     const push = (x: UsageWindow | null) => { if (x) windows.push(x) }
-    push(mapWindow('five_hour', rl.primary_window ?? rl.primary, t('w.5h')))
-    push(mapWindow('seven_day', rl.secondary_window ?? rl.secondary, t('w.7d')))
-    if (!windows.length) return null
+    push(parseCodexWindow(rl.primary_window ?? rl.primary, 'five_hour'))
+    push(parseCodexWindow(rl.secondary_window ?? rl.secondary, 'seven_day'))
+    if (!windows.length) return { kind: 'failed' }
 
     const plan = json.plan_type ? String(json.plan_type).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined
     const info: string[] = []
@@ -121,8 +112,8 @@ export async function collectCodexWeb(): Promise<CodexWeb | null> {
     }
     const resetCredits = json.rate_limit_reset_credits?.available_count
     if (resetCredits != null) info.push(t('codex.resetCredits', resetCredits))
-    return { windows, plan, info }
+    return { kind: 'ok', data: { windows, plan, info } }
   } catch {
-    return null
+    return { kind: 'failed' }
   }
 }

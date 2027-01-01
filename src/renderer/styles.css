@@ -236,6 +236,8 @@ html, body, #root {
   display: flex; flex-direction: column; gap: 5px;
 }
 .cslot:hover { border-color: var(--muted); }
+/* No room for the "cached" badge here, so old values are dimmed instead. */
+.cslot.stale .cwin { opacity: 0.5; }
 .cwin { display: flex; flex-direction: column; }
 .cwin-top { display: flex; align-items: baseline; justify-content: space-between; gap: 2px; }
 .cwin-label { font-size: 11px; font-weight: 600; }

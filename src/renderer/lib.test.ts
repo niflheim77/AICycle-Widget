@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pct, arcColor, fmtTokens, compactLabel, compactWindows } from './lib'
+import { pct, arcColor, fmtTokens, fmtTokensShort, compactLabel, compactWindows } from './lib'
 import type { UsageWindow } from './types'
 
 const w = (window_type: UsageWindow['window_type'], label: string): UsageWindow =>
@@ -38,12 +38,33 @@ describe('fmtTokens', () => {
   })
 })
 
+describe('fmtTokensShort', () => {
+  it('fits a compact slot at any size', () => {
+    expect(fmtTokensShort(999)).toBe('999')
+    expect(fmtTokensShort(1_540)).toBe('1.5k')
+    expect(fmtTokensShort(26_598_865)).toBe('27M')
+    expect(fmtTokensShort(553_029_664)).toBe('553M')
+    expect(fmtTokensShort(3_160_000_000)).toBe('3.2B')
+  })
+
+  it('moves on to the next unit rather than showing a thousand of the last', () => {
+    expect(fmtTokensShort(999_400)).toBe('999k')
+    expect(fmtTokensShort(999_900)).toBe('1.0M')
+    expect(fmtTokensShort(9_960)).toBe('10k')
+  })
+
+  it('shows none as zero and a missing count as a dash', () => {
+    expect(fmtTokensShort(0)).toBe('0')
+    expect(fmtTokensShort(undefined)).toBe('—')
+  })
+})
+
 describe('compactLabel', () => {
-  // A compact slot gives the label ~58px next to the percentage, so the
-  // descriptive ones have to be cut or they overflow the row.
+  // A compact slot gives the label ~58px next to the percentage, so a longer
+  // one has to be cut or it overflows the row.
   it('shortens long labels to a two-letter mark', () => {
-    expect(compactLabel('Prompt')).toBe('PR')
-    expect(compactLabel('Flow')).toBe('FL')
+    expect(compactLabel('Grok')).toBe('GR')
+    expect(compactLabel('MONTHLY')).toBe('MO')
   })
 
   it('drops the ·local suffix rather than abbreviating', () => {
@@ -73,11 +94,10 @@ describe('compactWindows', () => {
     expect(got.map((x) => x.label)).toEqual(['5H', '7D'])
   })
 
-  // Gemini reports two 'daily' buckets and no weekly window. Anchoring the
-  // second slot to seven_day used to hide Flow entirely in compact mode.
-  it('keeps a second daily window when there is no weekly one', () => {
-    const got = compactWindows([w('daily', 'Prompt'), w('daily', 'Flow')])
-    expect(got.map((x) => x.label)).toEqual(['Prompt', 'Flow'])
+  // Anchoring the second slot to seven_day would hide it entirely.
+  it('keeps a second window that is not weekly', () => {
+    const got = compactWindows([w('five_hour', '5H'), w('daily', '1D')])
+    expect(got.map((x) => x.label)).toEqual(['5H', '1D'])
   })
 
   it('returns the single window a provider reports', () => {

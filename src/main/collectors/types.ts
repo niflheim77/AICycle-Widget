@@ -44,6 +44,16 @@ export interface UsageSnapshot {
   extraInfo?: string[]
 }
 
+/** What came back from asking a provider. `expired` means the service itself refused
+ *  the login. Anything that merely went wrong on the way — no network, a server
+ *  error, an unexpected page — is `failed`, and must never ask the user to log in
+ *  again: their session is usually fine. */
+export type FetchResult<T> =
+  | { kind: 'ok'; data: T }
+  | { kind: 'signedOut' }
+  | { kind: 'expired' }
+  | { kind: 'failed' }
+
 export function emptySnapshot(provider: ProviderId, note?: string): UsageSnapshot {
   return {
     provider,

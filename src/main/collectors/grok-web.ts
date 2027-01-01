@@ -1,6 +1,8 @@
 import { session as eSession, BrowserWindow } from 'electron'
 import Store from 'electron-store'
-import { UsageWindow } from './types'
+import { FetchResult, UsageSnapshot } from './types'
+import { loginOpen, openLoginWindow } from './login-window'
+import { windowLabel } from './usage-math'
 import { t } from '../../shared/i18n'
 
 // Grok usage via a real grok.com browser session, the same approach used for
@@ -28,11 +30,11 @@ export function hasGrokSession(): boolean {
   return !!store.get('grokConnected')
 }
 
-export function clearGrokSession(): void {
+export async function clearGrokSession(): Promise<void> {
   store.delete('grokConnected')
   store.delete('grokModel')
   store.delete('grokWindowStart')
-  eSession.fromPartition(PARTITION).clearStorageData({ storages: ['cookies'] })
+  await eSession.fromPartition(PARTITION).clearStorageData({ storages: ['cookies'] })
 }
 
 /** A reaped render process leaves isDestroyed() false on the window itself. */
@@ -58,21 +60,22 @@ async function ensureWin(): Promise<BrowserWindow> {
 
 interface RateLimit { windowSizeSeconds?: number; remainingQueries?: number; totalQueries?: number }
 
-/** Ask the page to call its own rate-limit endpoint for one model. */
-async function queryModel(w: BrowserWindow, model: string): Promise<RateLimit | null> {
+/** Ask the page to call its own rate-limit endpoint for one model. The status is 0 when
+ *  no answer came back at all; without a login grok.com answers 401. */
+async function queryModel(w: BrowserWindow, model: string): Promise<{ status: number; limit: RateLimit | null }> {
   const script = `
     fetch('/rest/rate-limits', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ requestKind: 'DEFAULT', modelName: ${JSON.stringify(model)} })
-    }).then(r => r.ok ? r.text() : null).catch(() => null)`
+    }).then(async r => ({ status: r.status, body: await r.text() })).catch(() => null)`
   try {
-    const body: string | null = await w.webContents.executeJavaScript(script)
-    if (!body) return null
-    const j = JSON.parse(body) as RateLimit
-    return typeof j?.totalQueries === 'number' ? j : null
+    const res: { status: number; body: string } | null = await w.webContents.executeJavaScript(script)
+    if (!res) return { status: 0, limit: null }
+    const j = res.status === 200 ? JSON.parse(res.body) as RateLimit : null
+    return { status: res.status, limit: typeof j?.totalQueries === 'number' ? j : null }
   } catch {
-    return null
+    return { status: 0, limit: null }
   }
 }
 
@@ -95,19 +98,8 @@ function estimateReset(rl: RateLimit): string | undefined {
   return new Date(start + size * 1000).toISOString()
 }
 
-/** Label the window by its length, matching the 5H / 7D convention used
- *  elsewhere (these labels stay English on purpose). */
-function windowLabel(seconds?: number): string {
-  if (!seconds || seconds <= 0) return t('w.grok')
-  const hours = Math.round(seconds / 3600)
-  if (hours >= 24 && hours % 24 === 0) return `${hours / 24}D`
-  return hours >= 1 ? `${hours}H` : `${Math.round(seconds / 60)}M`
-}
-
-export interface GrokWeb { windows: UsageWindow[]; info: string[] }
-
-/** Returns Grok usage from grok.com, or null when not logged in / unavailable. */
-export async function collectGrokWeb(): Promise<GrokWeb | null> {
+/** Grok usage from grok.com. */
+export async function collectGrokWeb(): Promise<FetchResult<UsageSnapshot>> {
   try {
     const w = await ensureWin()
     // Load the origin so the fetch below is same-origin and carries the session.
@@ -118,58 +110,61 @@ export async function collectGrokWeb(): Promise<GrokWeb | null> {
     const order = preferred ? [preferred, ...MODELS.filter((m) => m !== preferred)] : MODELS
     let rl: RateLimit | null = null
     let model = ''
+    let refused = false
     for (const m of order) {
-      rl = await queryModel(w, m)
-      if (rl) { model = m; break }
+      const { status, limit } = await queryModel(w, m)
+      if (limit) { rl = limit; model = m; break }
+      if (status === 401) refused = true
     }
-    if (!rl) return null
+    if (!rl) return { kind: refused ? 'expired' : 'failed' }
     store.set('grokModel', model)
 
     const total = rl.totalQueries ?? 0
     const remaining = rl.remainingQueries ?? 0
     const used = Math.max(total - remaining, 0)
-    const windows: UsageWindow[] = [{
-      window_type: 'daily',
-      utilization: total > 0 ? Math.min(used / total, 1) : 0,
-      used,
-      limit: total,
-      remaining,
-      resets_at: estimateReset(rl),
-      label: windowLabel(rl.windowSizeSeconds)
-    }]
-    const info = [t('grok.model', model), t('grok.queries', `${used} / ${total}`)]
-    return { windows, info }
+    return {
+      kind: 'ok',
+      data: {
+        provider: 'grok',
+        available: true,
+        windows: [{
+          window_type: 'daily',
+          utilization: total > 0 ? Math.min(used / total, 1) : 0,
+          used,
+          limit: total,
+          remaining,
+          resets_at: estimateReset(rl),
+          label: windowLabel(rl.windowSizeSeconds) ?? t('w.grok')
+        }],
+        extraInfo: [t('grok.model', model), t('grok.queries', `${used} / ${total}`)],
+        fetched_at: new Date().toISOString(),
+        stale: false,
+        source: 'api'
+      }
+    }
   } catch {
-    return null
+    return { kind: 'failed' }
   }
 }
 
+export const grokLoginOpen = (): boolean => loginOpen(PARTITION)
+
 /** Open grok.com for login; resolves once the rate-limit endpoint answers. */
 export function loginGrok(): Promise<boolean> {
-  return new Promise((resolve) => {
-    eSession.fromPartition(PARTITION).setUserAgent(CHROME_UA)
-    const loginWin = new BrowserWindow({
-      width: 1000, height: 800, title: 'Grok',
-      webPreferences: { partition: PARTITION }
-    })
-    let done = false
+  eSession.fromPartition(PARTITION).setUserAgent(CHROME_UA)
+  const page = { partition: PARTITION, url: 'https://grok.com/', title: t('login.title', 'Grok'), width: 1000, height: 800 }
+  return openLoginWindow(page, (loginWin, done) => {
     const check = async () => {
-      if (done || loginWin.isDestroyed()) return
       for (const m of MODELS) {
-        const rl = await queryModel(loginWin, m)
-        if (rl) {
-          done = true
-          store.set('grokConnected', true)
-          store.set('grokModel', m)
-          if (!loginWin.isDestroyed()) loginWin.close()
-          resolve(true)
-          return
-        }
+        if (!(await queryModel(loginWin, m)).limit) continue
+        store.set('grokConnected', true)
+        store.set('grokModel', m)
+        done()
+        return
       }
     }
     // Re-check after each navigation: the session only works once sign-in lands.
     loginWin.webContents.on('did-finish-load', () => { void check() })
-    loginWin.on('closed', () => { if (!done) resolve(false) })
-    loginWin.loadURL('https://grok.com/')
+    return () => {}
   })
 }

@@ -23,6 +23,17 @@ export function fmtTokens(n?: number): string {
   return String(n)
 }
 
+/** The same for a compact slot, which has room for about four characters. */
+export function fmtTokensShort(n?: number): string {
+  if (n == null) return '—'
+  for (const [size, unit] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']] as const) {
+    if (n < size * 0.9995) continue // just under still rounds up to the next unit
+    const v = Math.round((n / size) * 10) / 10
+    return (v < 10 ? v.toFixed(1) : String(Math.round(v))) + unit
+  }
+  return String(n)
+}
+
 /** Absolute reset clock, e.g. "16:42" (24h) or "4:42 PM" (12h). */
 export function fmtResetClock(iso?: string, use24h = true): string {
   if (!iso) return '—'

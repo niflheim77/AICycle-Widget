@@ -1,7 +1,8 @@
 import { UsageSnapshot, UsageWindow } from './types'
+import { t } from '../../shared/i18n'
 
 // Pure helpers shared by the collectors. Kept free of electron imports so they
-// can be unit-tested directly — both of these encode bugs that shipped once.
+// can be unit-tested directly — most of these encode bugs that shipped once.
 
 /** Convert a reported utilization to a 0..1 fraction.
  *
@@ -27,6 +28,57 @@ export function isSpuriousZero(fresh: UsageWindow[], cached?: UsageSnapshot, now
   return cached.windows.some(
     (w) => (w.utilization ?? 0) > 0 && !!w.resets_at && Date.parse(w.resets_at) > now
   )
+}
+
+const DAY = 24 * 3600_000
+
+/** The windows of a saved reading that may still be shown. Once a window's reset
+ *  time has passed, the usage we saved for it is simply wrong, so it is dropped
+ *  rather than shown as old. One without a reset time is trusted for a day. */
+export function heldWindows(snap: UsageSnapshot, now = Date.now()): UsageWindow[] {
+  const age = now - Date.parse(snap.fetched_at)
+  return snap.windows.filter((w) => (w.resets_at ? Date.parse(w.resets_at) > now : age < DAY))
+}
+
+/** "5H", "7D": a window named by its length, the convention every provider follows. */
+export function windowLabel(seconds: unknown): string | undefined {
+  const s = Number(seconds)
+  if (!isFinite(s) || s <= 0) return undefined
+  const hours = Math.round(s / 3600)
+  if (hours >= 24 && hours % 24 === 0) return `${hours / 24}D`
+  return hours >= 1 ? `${hours}H` : `${Math.round(s / 60)}M`
+}
+
+/** One of the two windows chatgpt.com reports for Codex. They are called primary and
+ *  secondary, not five-hour and weekly: a plan that only has a weekly limit sends
+ *  that one as primary. So the length decides, and the position only without one. */
+export function parseCodexWindow(
+  src: any, fallback: 'five_hour' | 'seven_day', now = Date.now()
+): UsageWindow | null {
+  if (!src || typeof src !== 'object') return null
+  const used = src.used_percent ?? src.usedPercent ?? src.percent_used
+  if (used == null) return null
+  const length = Number(src.limit_window_seconds)
+  const type = length > 0 ? (length < 24 * 3600 ? 'five_hour' : 'seven_day') : fallback
+  const at = src.reset_at ?? src.resets_at
+  const inSeconds = src.resets_in_seconds ?? src.reset_in_seconds
+  return {
+    window_type: type,
+    utilization: frac(used),
+    resets_at: at != null
+      ? new Date(Number(at) * 1000).toISOString()
+      : inSeconds != null
+        ? new Date(now + Number(inSeconds) * 1000).toISOString()
+        : undefined,
+    label: windowLabel(length) ?? t(type === 'five_hour' ? 'w.5h' : 'w.7d')
+  }
+}
+
+/** True when claude.ai itself says the login is no longer good. It answers every API
+ *  call that way — 403, `account_session_invalid` — with no session or a dead one. */
+export function isClaudeSignedOut(body: any): boolean {
+  const e = body?.error
+  return e?.details?.error_code === 'account_session_invalid' || e?.type === 'authentication_error'
 }
 
 /** Limit-reset tickets Anthropic hands out to eligible plans (Settings → Usage →

@@ -1,5 +1,5 @@
 import type { ProviderId, UsageSnapshot } from '../types'
-import { PROVIDER_META, arcColor, compactLabel, compactWindows, pct, fmtCountdown } from '../lib'
+import { PROVIDER_META, arcColor, compactLabel, compactWindows, pct, fmtCountdown, fmtTokensShort } from '../lib'
 import { t } from '../../shared/i18n'
 
 /** One provider's slot: its short window on top, the weekly one below when the
@@ -8,9 +8,15 @@ function Slot({ snap, weekly, onClick }: { snap: UsageSnapshot; weekly: boolean;
   const meta = PROVIDER_META[snap.provider]
   const all = snap.available ? compactWindows(snap.windows) : []
   const windows = weekly ? all : all.slice(0, 1)
+  // Counts from local logs have no limit to be a percentage of.
+  const isLocal = snap.source === 'local'
 
   return (
-    <div className="cslot" onClick={onClick} title={meta.name}>
+    <div
+      className={`cslot ${snap.stale ? 'stale' : ''}`}
+      onClick={onClick}
+      title={snap.available && snap.note ? `${meta.name}: ${snap.note}` : meta.name}
+    >
       {windows.length === 0 ? (
         <div
           className="cslot-empty"
@@ -27,12 +33,18 @@ function Slot({ snap, weekly, onClick }: { snap: UsageSnapshot; weekly: boolean;
             <div className="cwin" key={i}>
               <div className="cwin-top">
                 <span className="cwin-label muted" title={w.label}>{compactLabel(w.label ?? w.window_type)}</span>
-                <span className="cwin-pct" style={{ color }}>{used}%</span>
+                {isLocal
+                  ? <span className="cwin-pct">{fmtTokensShort(w.used)}</span>
+                  : <span className="cwin-pct" style={{ color }}>{used}%</span>}
               </div>
-              <div className="cwin-track">
-                <div className="cwin-fill" style={{ width: `${used}%`, background: color }} />
+              {!isLocal && (
+                <div className="cwin-track">
+                  <div className="cwin-fill" style={{ width: `${used}%`, background: color }} />
+                </div>
+              )}
+              <div className="cslot-when muted">
+                {isLocal ? t('compact.tokens') : w.resets_at ? fmtCountdown(w.resets_at) : '—'}
               </div>
-              <div className="cslot-when muted">{w.resets_at ? fmtCountdown(w.resets_at) : '—'}</div>
             </div>
           )
         })

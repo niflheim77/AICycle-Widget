@@ -1,8 +1,11 @@
 import type { UsageSnapshot } from '../types'
 import { PROVIDER_META } from '../lib'
+import { ConnectButton } from './ConnectButton'
 import { WindowBar } from './WindowBar'
 import { t } from '../../shared/i18n'
 
+/** Providers read through a login of their own in the widget. */
+const LOGIN = ['claude', 'grok']
 const CURRENCY: Record<string, string> = { USD: '$', EUR: '€', GBP: '£' }
 
 export function DetailView({
@@ -38,7 +41,7 @@ export function DetailView({
         </div>
       )}
 
-      {snap.provider === 'claude' && !isLocal && (
+      {snap.provider === 'claude' && snap.available && (
         <div className="extra-box">
           <div className="extra-title">{t('detail.extraTitle')}</div>
           {snap.extraUsage && snap.extraUsage.enabled ? (
@@ -54,16 +57,15 @@ export function DetailView({
               )}
             </div>
           ) : (
-            <div className="extra-none muted">
-              {snap.provider === 'claude'
-                ? t('detail.overageOff')
-                : t('detail.notProvided')}
-            </div>
+            <div className="extra-none muted">{t('detail.overageOff')}</div>
           )}
         </div>
       )}
 
-      {snap.note && <div className="detail-note muted">{snap.note}</div>}
+      {snap.available && snap.note && <div className="detail-note muted">{snap.note}</div>}
+      {/* Offered whenever something is off, not only when a login is known to be needed:
+          if updates keep failing, the login page shows what is in the way. */}
+      {snap.note && LOGIN.includes(snap.provider) && <ConnectButton provider={snap.provider} />}
     </div>
   )
 }
