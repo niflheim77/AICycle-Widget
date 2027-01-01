@@ -75,10 +75,9 @@ export function fiveHour(windows: UsageWindow[]): UsageWindow | undefined {
   return windows.find((w) => w.window_type === 'five_hour')
 }
 
-/** Window label trimmed for a compact slot. Descriptive labels ('Prompt',
- *  '5H·local') need more room than a slot has next to the percentage — 'Prompt'
- *  plus '100%' is 67px against 58px of space — so they are cut to a two-letter
- *  mark. Short labels ('5H', '1D') are already fine and pass through. The full
+/** Window label trimmed for a compact slot. A longer one ('5H·local', or a word for a
+ *  window of unknown length) needs more room than a slot has next to the percentage, so
+ *  it is cut to a two-letter mark. Short labels ('5H', '1D') pass through. The full
  *  wording stays in the cards and the detail view. */
 export function compactLabel(label?: string): string {
   if (!label) return ''
@@ -87,14 +86,13 @@ export function compactLabel(label?: string): string {
 }
 
 /** The one or two windows compact mode shows: the short window on top and the
- *  weekly one under it. Providers that report a single window (Grok, Gemini)
- *  yield just that one. seven_day_opus is left to the detail view. */
+ *  weekly one under it. A provider that reports a single window yields just that
+ *  one. seven_day_opus is left to the detail view. */
 export function compactWindows(windows: UsageWindow[]): UsageWindow[] {
   const short = fiveHour(windows) ?? windows[0]
   if (!short) return []
-  // Prefer the weekly window underneath, but fall back to whatever other window
-  // the provider reports — Gemini has two 'daily' buckets (Prompt and Flow) and
-  // no weekly one, so anchoring the second slot to seven_day hid Flow entirely.
+  // Prefer the weekly window underneath, but fall back to whatever other window the
+  // provider reports, so that one without a weekly limit does not lose its second.
   const second =
     windows.find((w) => w !== short && w.window_type === 'seven_day') ??
     windows.find((w) => w !== short)
