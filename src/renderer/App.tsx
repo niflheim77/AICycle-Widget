@@ -34,6 +34,7 @@ export default function App() {
   const [snaps, setSnaps] = useState<Record<string, UsageSnapshot>>({})
   const [detail, setDetail] = useState<ProviderId | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [newVersion, setNewVersion] = useState<string | null>(null)
   const [, force] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -44,12 +45,14 @@ export default function App() {
       window.aicycle.getSettings().then(setSettings)
     })
     window.aicycle.getSnapshots().then(setSnaps)
+    window.aicycle.getNewVersion().then(setNewVersion)
     const off = window.aicycle.onSnapshots(setSnaps)
     const offPush = window.aicycle.onSettings(setSettings)
+    const offVersion = window.aicycle.onNewVersion(setNewVersion)
     const offSettings = window.aicycle.onOpenSettings(() => { setDetail(null); setShowSettings(true) })
     // Re-render every 30s so countdowns stay fresh between polls.
     const timer = setInterval(() => force((n) => n + 1), 30_000)
-    return () => { off(); offPush(); offSettings(); clearInterval(timer) }
+    return () => { off(); offPush(); offVersion(); offSettings(); clearInterval(timer) }
   }, [])
 
   // A provider can be switched off from the right-click menu while its details are open.
@@ -77,7 +80,12 @@ export default function App() {
     return (
       <div className="app" ref={rootRef}>
         <div className="drag-bar" />
-        <SettingsView settings={settings} onPatch={onPatch} onClose={() => setShowSettings(false)} />
+        <SettingsView
+          settings={settings}
+          newVersion={newVersion}
+          onPatch={onPatch}
+          onClose={() => setShowSettings(false)}
+        />
       </div>
     )
   }

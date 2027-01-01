@@ -10,6 +10,8 @@ export interface Settings {
   use24h: boolean
   alwaysOnTop: boolean
   launchAtStartup: boolean
+  /** Ask GitHub once a day whether a newer release is out. */
+  checkVersion: boolean
   /** How tightly the widget packs, cycled from the title bar:
    *  normal  — stacked provider cards
    *  compact — one row of slots, short window over weekly
@@ -29,6 +31,7 @@ const defaults: Settings = {
   use24h: true,
   alwaysOnTop: true,
   launchAtStartup: false,
+  checkVersion: true,
   density: 'normal',
   showToggles: true,
   claudeLimit5h: 0,
@@ -46,6 +49,7 @@ export function getSettings(): Settings {
     use24h: store.get('use24h'),
     alwaysOnTop: store.get('alwaysOnTop'),
     launchAtStartup: store.get('launchAtStartup'),
+    checkVersion: store.get('checkVersion'),
     density: store.get('density'),
     showToggles: store.get('showToggles'),
     claudeLimit5h: store.get('claudeLimit5h'),

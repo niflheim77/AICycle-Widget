@@ -40,6 +40,7 @@ export interface Settings {
   use24h: boolean
   alwaysOnTop: boolean
   launchAtStartup: boolean
+  checkVersion: boolean
   density: Density
   showToggles: boolean
   claudeLimit5h: number
@@ -58,9 +59,12 @@ declare global {
       autosize: (width: number, height: number) => void
       login: (provider: ProviderId) => Promise<boolean>
       logout: (provider: ProviderId) => Promise<boolean>
+      getNewVersion: () => Promise<string | null>
+      openReleases: () => void
       quit: () => void
       onSnapshots: (cb: (data: Record<string, UsageSnapshot>) => void) => () => void
       onSettings: (cb: (s: Settings) => void) => () => void
+      onNewVersion: (cb: (version: string | null) => void) => () => void
       onOpenSettings: (cb: () => void) => () => void
     }
   }

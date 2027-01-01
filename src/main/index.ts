@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, powerMonitor, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, powerMonitor, screen, shell } from 'electron'
 import path from 'path'
 import { getSettings, setEnabled, patchSettings, getHome, saveHome, Settings } from './settings'
 import {
@@ -10,6 +10,9 @@ import { loginClaude, clearSession } from './collectors/claude-web'
 import { loginGrok, clearGrokSession } from './collectors/grok-web'
 import { forget } from './collectors/last-good'
 import { Rect, isReachable, placeWidget } from './placement'
+import {
+  RELEASES_PAGE, getNewVersion, onNewVersion, startVersionChecks, stopVersionChecks, versionCheckSwitched
+} from './version-check'
 import { setLinuxAutostart } from './autostart-linux'
 import { setLang, detectLang, getLang, t } from '../shared/i18n'
 
@@ -53,6 +56,16 @@ function applyLaunchAtStartup(enabled: boolean) {
   } catch { /* unsupported on this platform */ }
 }
 
+/** Heads both menus while a newer release is out. */
+function newVersionItems(): Electron.MenuItemConstructorOptions[] {
+  const version = getNewVersion()
+  return version ? [{ label: t('version.new', version), click: openReleases }, { type: 'separator' }] : []
+}
+
+function openReleases(): void {
+  shell.openExternal(RELEASES_PAGE).catch(() => { /* no browser to open it with */ })
+}
+
 /** Right-click menu on the widget itself. The provider bar is the thing people
  *  set once and then stop touching, so it lives here rather than taking up a
  *  row — and here is also how you get it back once hidden. */
@@ -60,6 +73,7 @@ function popupWidgetMenu() {
   if (!win || win.isDestroyed()) return
   const s = getSettings()
   Menu.buildFromTemplate([
+    ...newVersionItems(),
     ...PROVIDER_IDS.map((id) => ({
       label: PROVIDER_NAMES[id],
       type: 'checkbox' as const,
@@ -84,25 +98,26 @@ function popupWidgetMenu() {
 /** Persist a settings change made outside the renderer and push it back, so the
  *  window re-renders instead of drifting from what is stored. */
 function applySettings(patch: Partial<Settings>): void {
-  pushSettings(patchSettings(patch))
+  push('settings', patchSettings(patch))
 }
 
 /** Same, for a provider switch — which also has to start or stop collecting it,
  *  exactly as the in-app toggle does. */
 function toggleProvider(id: ProviderId, enabled: boolean): void {
-  pushSettings(setEnabled(id, enabled))
+  push('settings', setEnabled(id, enabled))
   providerSwitched(id, enabled)
 }
 
-function pushSettings(s: Settings): void {
+function push(channel: 'settings' | 'new-version', data: unknown): void {
   if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-    win.webContents.send('settings', s)
+    win.webContents.send(channel, data)
   }
 }
 
 function rebuildTrayMenu() {
   if (!tray) return
   const menu = Menu.buildFromTemplate([
+    ...newVersionItems(),
     { label: t('tray.settings'), click: () => openSettings() },
     { label: t('tray.refresh'), click: () => void pollOnce(true) },
     { type: 'separator' },
@@ -270,8 +285,11 @@ function registerIpc() {
     }
     if (Object.prototype.hasOwnProperty.call(patch, 'alwaysOnTop')) applyOnTop()
     if (Object.prototype.hasOwnProperty.call(patch, 'refreshSeconds')) schedulePolling()
+    if (Object.prototype.hasOwnProperty.call(patch, 'checkVersion')) versionCheckSwitched(s.checkVersion)
     return s
   })
+  ipcMain.handle('get-new-version', () => getNewVersion())
+  ipcMain.on('open-releases', () => openReleases())
   ipcMain.handle('login', (_e, provider: ProviderId) => login(provider))
   ipcMain.handle('logout', async (_e, provider: ProviderId) => {
     await (provider === 'grok' ? clearGrokSession() : clearSession())
@@ -297,6 +315,11 @@ function start() {
   // Keep the OS login-item registration in sync with the saved preference.
   applyLaunchAtStartup(getSettings().launchAtStartup)
   startPolling()
+  onNewVersion((version) => {
+    rebuildTrayMenu()
+    push('new-version', version)
+  })
+  startVersionChecks()
   registerPowerHandlers()
   // macOS: a click on the Dock icon. The hidden collector windows count as windows too,
   // so "no windows left" is not what to look for here.
@@ -321,11 +344,16 @@ function registerPowerHandlers() {
   powerMonitor.on('suspend', () => {
     if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null }
     stopPolling()
+    stopVersionChecks()
   })
   powerMonitor.on('resume', () => {
     stopPolling() // anything left from before the sleep is suspect
     if (resumeTimer) clearTimeout(resumeTimer)
-    resumeTimer = setTimeout(() => { resumeTimer = null; startPolling() }, RESUME_DELAY_MS)
+    resumeTimer = setTimeout(() => {
+      resumeTimer = null
+      startPolling()
+      startVersionChecks()
+    }, RESUME_DELAY_MS)
   })
 }
 

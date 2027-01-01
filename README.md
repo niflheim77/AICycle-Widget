@@ -25,7 +25,8 @@ Inspired by [OpenTokenMonitor](https://github.com/Hitheshkaranth/OpenTokenMonito
 - 🌐 **Auto language** — UI follows your OS language (English / Korean); compact labels stay short (`5H`, `7D`).
 - 🪶 **Compact & always-on-top** — auto-sizes to its content, stays inside the screen as it grows, and reopens where you left it.
 - 📴 **Honest when offline** — if an update fails, the last values stay up marked as cached, and disappear once their window has reset.
-- ⚙️ **Settings screen** — always-on-top, launch-at-startup, 24-hour time, refresh interval, plus refresh / Claude and Grok logout / quit (open via the gear icon or the tray).
+- 🔔 **New version notice** — when a newer release is out, the tray menu, the right-click menu and the settings say so and take you to the download page. Nothing installs itself.
+- ⚙️ **Settings screen** — always-on-top, launch-at-startup, 24-hour time, refresh interval, new version check, plus refresh / Claude and Grok logout / quit (open via the gear icon or the tray).
 
 ## Screenshots
 
@@ -41,7 +42,7 @@ Each window shows the **used %** with a bar, the time until refresh, and the exa
 
 ## How it gets your usage
 
-All data is read locally or from the services you're already signed into — nothing is sent anywhere else.
+All usage data is read locally or from the services you're already signed into, and none of it is sent anywhere else. Separately, the widget asks GitHub for the number of its own latest release, shortly after starting and then once a day. That request says nothing about you or your computer, and you can switch it off in the settings.
 
 | Provider | Source | Notes |
 |---|---|---|

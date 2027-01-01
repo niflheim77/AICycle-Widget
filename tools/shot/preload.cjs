@@ -41,7 +41,7 @@ const snaps = {
 
 const settings = {
   enabledProviders: { claude: true, codex: true, grok: true, antigravity: true },
-  refreshSeconds: 60, use24h: true, alwaysOnTop: true, launchAtStartup: false,
+  refreshSeconds: 60, use24h: true, alwaysOnTop: true, launchAtStartup: false, checkVersion: true,
   density: 'normal', showToggles: true, claudeLimit5h: 0, claudeLimit7d: 0
 }
 
@@ -55,10 +55,13 @@ window.aicycle = {
   autosize: (h) => ipcRenderer.send('shot-autosize', h),
   claudeLogin: () => Promise.resolve(true),
   claudeLogout: () => Promise.resolve(true),
+  getNewVersion: () => Promise.resolve(null),
+  openReleases: () => {},
   quit: () => {},
   onSnapshots: () => () => {},
   // The real main process pushes settings it changed itself (the context menu).
   // Keep the callback reachable so a harness can drive that path.
   onSettings: (cb) => { window.__pushSettings = cb; return () => { window.__pushSettings = null } },
+  onNewVersion: () => () => {},
   onOpenSettings: () => () => {}
 }

@@ -13,9 +13,10 @@ const INTERVALS = [30, 60, 120, 300]
 const intervalLabel = (s: number) => (s < 60 ? `${s}s` : `${s / 60}m`)
 
 export function SettingsView({
-  settings, onPatch, onClose
+  settings, newVersion, onPatch, onClose
 }: {
   settings: Settings
+  newVersion: string | null
   onPatch: (p: Partial<Settings>) => void
   onClose: () => void
 }) {
@@ -50,8 +51,15 @@ export function SettingsView({
           ))}
         </select>
       </div>
+      <div className="set-row">
+        <span>{t('settings.checkVersion')}</span>
+        <Toggle on={settings.checkVersion} onClick={() => onPatch({ checkVersion: !settings.checkVersion })} />
+      </div>
 
       <div className="set-actions">
+        {newVersion && (
+          <button className="set-btn new" onClick={() => window.aicycle.openReleases()}>{t('version.new', newVersion)}</button>
+        )}
         <button className="set-btn" onClick={() => window.aicycle.refresh()}>{t('settings.refreshNow')}</button>
         <button className="set-btn" onClick={() => window.aicycle.logout('claude')}>{t('settings.claudeLogout')}</button>
         <button className="set-btn" onClick={() => window.aicycle.logout('grok')}>{t('settings.grokLogout')}</button>

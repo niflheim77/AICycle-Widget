@@ -12,6 +12,8 @@ const api = {
   autosize: (width: number, height: number) => ipcRenderer.send('autosize', width, height),
   login: (provider: string) => ipcRenderer.invoke('login', provider),
   logout: (provider: string) => ipcRenderer.invoke('logout', provider),
+  getNewVersion: () => ipcRenderer.invoke('get-new-version'),
+  openReleases: () => ipcRenderer.send('open-releases'),
   quit: () => ipcRenderer.send('quit'),
   onSnapshots: (cb: (data: any) => void) => {
     const listener = (_e: unknown, data: any) => cb(data)
@@ -22,6 +24,11 @@ const api = {
     const listener = (_e: unknown, s: any) => cb(s)
     ipcRenderer.on('settings', listener)
     return () => ipcRenderer.removeListener('settings', listener)
+  },
+  onNewVersion: (cb: (version: any) => void) => {
+    const listener = (_e: unknown, version: any) => cb(version)
+    ipcRenderer.on('new-version', listener)
+    return () => ipcRenderer.removeListener('new-version', listener)
   },
   onOpenSettings: (cb: () => void) => {
     const listener = () => cb()

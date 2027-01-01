@@ -197,6 +197,7 @@ html, body, #root {
 }
 .set-btn:hover { filter: brightness(1.2); }
 .set-btn.danger { color: #ff7875; }
+.set-btn.new { color: #95de64; }
 
 .info-box { margin-top: 6px; padding: 7px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 3px; }
 .info-line { font-size: var(--fs-window); color: var(--muted); }
